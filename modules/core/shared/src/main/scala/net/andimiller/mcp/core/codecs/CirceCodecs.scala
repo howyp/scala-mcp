@@ -139,12 +139,18 @@ object CirceCodecs:
         )
 
       case Content.Resource(uri, mimeType, text, blob, annotations, meta) =>
+        // EmbeddedResource per the MCP spec: the resource fields nest under a `resource` object; only `type`,
+        // `annotations`, and `_meta` sit at the top level. (Spec-validating hosts reject a flat encoding.)
         Json.obj(
-          "type"        -> "resource".asJson,
-          "uri"         -> uri.asJson,
-          "mimeType"    -> mimeType.asJson,
-          "text"        -> text.asJson,
-          "blob"        -> blob.asJson,
+          "type"     -> "resource".asJson,
+          "resource" -> Json
+            .obj(
+              "uri"      -> uri.asJson,
+              "mimeType" -> mimeType.asJson,
+              "text"     -> text.asJson,
+              "blob"     -> blob.asJson
+            )
+            .deepDropNullValues,
           "annotations" -> annotations.asJson,
           "_meta"       -> meta.asJson
         )
@@ -191,11 +197,13 @@ object CirceCodecs:
         yield Content.Audio(data, mimeType, annotations, meta)
 
       case "resource" =>
+        // EmbeddedResource: the resource fields live under a nested `resource` object (see the encoder above).
+        val resource = cursor.downField("resource")
         for
-          uri         <- cursor.get[String]("uri")
-          mimeType    <- cursor.get[Option[String]]("mimeType")
-          text        <- cursor.get[Option[String]]("text")
-          blob        <- cursor.get[Option[String]]("blob")
+          uri         <- resource.get[String]("uri")
+          mimeType    <- resource.get[Option[String]]("mimeType")
+          text        <- resource.get[Option[String]]("text")
+          blob        <- resource.get[Option[String]]("blob")
           annotations <- cursor.get[Option[Annotations]]("annotations")
           meta        <- cursor.get[Option[JsonObject]]("_meta")
         yield Content.Resource(uri, mimeType, text, blob, annotations, meta)

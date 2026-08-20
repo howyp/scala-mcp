@@ -8,6 +8,7 @@ import cats.effect.std.UUIDGen
 import cats.syntax.all.*
 
 import net.andimiller.mcp.core.codecs.CirceCodecs.given
+import net.andimiller.mcp.core.protocol.jsonrpc.JsonRpcError
 import net.andimiller.mcp.core.protocol.jsonrpc.Message
 import net.andimiller.mcp.core.server.ClientChannel
 import net.andimiller.mcp.core.server.NotificationSink
@@ -105,6 +106,23 @@ object StreamableHttpTransport:
 
   private def getSessionId[F[_]](req: Request[F]): Option[String] =
     req.headers.get(mcpSessionId).map(_.head.value)
+
+  /** Reject a session-requiring POST that arrived without `Mcp-Session-Id`.
+    *
+    * The body is a JSON-RPC error rather than plain text: a client speaking a newer revision needs a machine-readable
+    * rejection to detect that this server does not support it and fall back to the `initialize` flow. Plain text gives
+    * it nothing to match on. The status stays 400, which the spec mandates for a malformed request. Notifications and
+    * responses carry no id to answer, so they keep the bare 400.
+    */
+  private def missingSessionId[F[_]: Async](message: Message): F[Response[F]] =
+    val dsl = Http4sDsl[F]
+    import dsl.*
+    message match
+      case Message.Request(_, id, method, _) =>
+        BadRequest(Message.errorResponse(id, JsonRpcError.methodNotFound(method)).asJson.noSpaces)
+          .map(_.withContentType(`Content-Type`(MediaType.application.json)))
+      case _ =>
+        BadRequest("Missing Mcp-Session-Id header")
 
   private def readBody[F[_]: Async](req: Request[F]): F[Either[String, Message]] =
     req.bodyText.compile.string.map { body =>
@@ -271,7 +289,7 @@ object StreamableHttpTransport:
 
                   case msg =>
                     getSessionId(req) match
-                      case None      => BadRequest("Missing Mcp-Session-Id header")
+                      case None      => missingSessionId(msg)
                       case Some(sid) =>
                         validateSession(authState, sid).flatMap {
                           case Left(resp) => Async[F].pure(resp)

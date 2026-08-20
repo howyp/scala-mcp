@@ -12,6 +12,13 @@ import io.circe.Json
 import io.circe.syntax.*
 import org.typelevel.log4cats.LoggerFactory
 
+/** Raised by method dispatch for a method the server does not implement, so the error handler can map it to the
+  * JSON-RPC `-32601` response rather than a generic internal error.
+  */
+private case class UnknownMethod(method: String)
+    extends Exception(s"Unknown method: $method")
+    with scala.util.control.NoStackTrace
+
 /** Pure request→response message handler extracted from ServerSession.
   *
   * Given a JSON-RPC [[Message]], produces an optional response:
@@ -144,11 +151,17 @@ class RequestHandler[F[_]: Async: LoggerFactory](
             Async[F].raiseError(new Exception("Missing or invalid prompt get request"))
 
       case unknown =>
-        Async[F].raiseError(new Exception(s"Unknown method: $unknown")))
+        Async[F].raiseError(UnknownMethod(unknown)))
 
-    result.map(json => Message.response(id, json)).handleErrorWith { error =>
-      logger.error(logFields, error)("JSON-RPC method dispatch failed") *>
-        Message.errorResponse(id, JsonRpcError.internalError(error.getMessage)).pure[F]
+    result.map(json => Message.response(id, json)).handleErrorWith {
+      // An unrecognised method is the client's mistake, not ours: report -32601 so version-negotiating clients can
+      // downgrade, rather than the -32603 an ordinary handler failure earns.
+      case UnknownMethod(method) =>
+        logger.info(logFields)("unknown method") *>
+          Message.errorResponse(id, JsonRpcError.methodNotFound(method)).pure[F]
+      case error =>
+        logger.error(logFields, error)("JSON-RPC method dispatch failed") *>
+          Message.errorResponse(id, JsonRpcError.internalError(error.getMessage)).pure[F]
     }
 
   /** Handle the initialize request. */

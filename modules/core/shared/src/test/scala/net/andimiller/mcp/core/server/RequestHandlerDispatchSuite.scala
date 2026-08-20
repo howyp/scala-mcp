@@ -207,10 +207,21 @@ class RequestHandlerDispatchSuite extends CatsEffectSuite:
       case other => fail(s"unexpected $other")
   }
 
-  test("unknown method returns an internalError-shaped response (current behavior, spec-divergent)") {
+  test("unknown method returns methodNotFound so version-negotiating clients can downgrade") {
     for
       h   <- buildHandler()
       out <- call(h, "tools/explode")
+    yield out match
+      case Some(Message.Response(_, _, None, Some(err))) =>
+        assertEquals(err.code, ErrorCode.MethodNotFound)
+        assert(err.message.contains("tools/explode"), s"expected the method name in the message, got ${err.message}")
+      case other => fail(s"unexpected $other")
+  }
+
+  test("a failing handler still returns internalError, not methodNotFound") {
+    for
+      h   <- buildHandler(tools = List(textTool))
+      out <- call(h, "tools/call", None)
     yield out match
       case Some(Message.Response(_, _, None, Some(err))) =>
         assertEquals(err.code, ErrorCode.InternalError)

@@ -10,6 +10,7 @@ import cats.syntax.all.*
 import net.andimiller.mcp.core.codecs.CirceCodecs.given
 import net.andimiller.mcp.core.protocol.*
 import net.andimiller.mcp.core.protocol.content.Content
+import net.andimiller.mcp.core.protocol.jsonrpc.ErrorCode
 import net.andimiller.mcp.core.protocol.jsonrpc.Message
 import net.andimiller.mcp.core.protocol.jsonrpc.RequestId
 import net.andimiller.mcp.core.server.*
@@ -142,6 +143,42 @@ class StreamableHttpTransportSuite extends CatsEffectSuite:
         sid  <- initSession(routes)
         resp <- postJson(routes, Message.notification("notifications/initialized", None).asJson, Some(sid))
       yield assertEquals(resp.status, Status.Accepted)
+    }
+  }
+
+  test("POST /mcp with an unknown method and no session: 400 with a JSON-RPC methodNotFound body") {
+    StreamableHttpTransport.routes[IO](buildServer()).use { routes =>
+      for
+        resp <- postJson(routes, Message.request(RequestId.fromLong(1L), "server/bogus", None).asJson)
+        body <- resp.bodyText.compile.string
+      yield
+        assertEquals(resp.status, Status.BadRequest)
+        assertEquals(resp.contentType, Some(`Content-Type`(MediaType.application.json)))
+        // A newer-revision client needs a machine-readable rejection to fall back to `initialize`.
+        decode[Message](body).fold(err => fail(s"bad body: $err"), identity) match
+          case Message.Response(_, _, None, Some(err)) =>
+            assertEquals(err.code, ErrorCode.MethodNotFound)
+          case other => fail(s"expected a JSON-RPC error Response, got $other")
+    }
+  }
+
+  test("POST /mcp tools/call without a session still 400s, now with a JSON-RPC error body") {
+    StreamableHttpTransport.routes[IO](buildServer()).use { routes =>
+      for
+        resp <- postJson(routes, toolsCallBody(1L))
+        body <- resp.bodyText.compile.string
+      yield
+        assertEquals(resp.status, Status.BadRequest)
+        decode[Message](body).fold(err => fail(s"bad body: $err"), identity) match
+          case Message.Response(_, _, None, Some(err)) => assertEquals(err.code, ErrorCode.MethodNotFound)
+          case other                                   => fail(s"expected a JSON-RPC error Response, got $other")
+    }
+  }
+
+  test("POST /mcp notification without a session: 400 (no id to answer, so no JSON-RPC body)") {
+    StreamableHttpTransport.routes[IO](buildServer()).use { routes =>
+      for resp <- postJson(routes, Message.notification("notifications/initialized", None).asJson)
+      yield assertEquals(resp.status, Status.BadRequest)
     }
   }
 
